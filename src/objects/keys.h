@@ -244,8 +244,6 @@ class FastKeyAccumulator {
   bool has_prototype_info_cache_ = false;
   bool try_prototype_info_cache_ = false;
   bool only_own_has_simple_elements_ = false;
-  // Set if the prototype chain contains a deferred module namespace whose
-  // module still has to be evaluated. Collecting its keys runs user code.
   bool has_unevaluated_deferred_namespace_ = false;
 };
 

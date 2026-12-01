@@ -741,10 +741,6 @@ bool FastKeyAccumulator::MayHaveElements(Tagged<JSReceiver> receiver) {
 
 bool FastKeyAccumulator::TryPrototypeInfoCache(
     DirectHandle<JSReceiver> receiver) {
-  // Collecting the keys of an unevaluated deferred module namespace evaluates
-  // the module, which can mutate the receiver and the prototypes visited so
-  // far. The prototype info cache path relies on the walk being free of side
-  // effects, so use the single pass slow path instead.
   if (has_unevaluated_deferred_namespace_) return false;
   if (may_have_elements_ && !only_own_has_simple_elements_) return false;
 #if V8_ENABLE_WEBASSEMBLY
