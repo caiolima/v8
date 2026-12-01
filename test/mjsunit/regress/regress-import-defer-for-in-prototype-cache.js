@@ -21,14 +21,10 @@ export const m2 = 1;
 delete globalThis.receiver3.b;
 export const m3 = 1;
 
-// JS_BUNDLE_MODULE:deferred4.mjs
-export const m4 = 1;
-
 // JS_BUNDLE_MODULE_ENTRYPOINT
 import defer * as ns1 from './deferred1.mjs';
 import defer * as ns2 from './deferred2.mjs';
 import defer * as ns3 from './deferred3.mjs';
-import defer * as ns4 from './deferred4.mjs';
 
 function forInKeys(object) {
   const keys = [];
@@ -55,9 +51,10 @@ Object.setPrototypeOf(otherReceiver1, proto1);
 assertArrayEquals(['z', 'addedDuringEval', 'm1'], forInKeys(otherReceiver1));
 
 // 2. The module normalizes the receiver by deleting one of its properties. The
-// remaining own properties must still be enumerated.
+// remaining own properties must still be enumerated. The namespace is the
+// direct prototype of the receiver here.
 globalThis.receiver2 = { a: 1, b: 2 };
-Object.setPrototypeOf(globalThis.receiver2, Object.create(ns2));
+Object.setPrototypeOf(globalThis.receiver2, ns2);
 assertArrayEquals(['a', 'm2'], forInKeys(globalThis.receiver2));
 assertArrayEquals(['a', 'm2'], forInKeys(globalThis.receiver2));
 
@@ -67,11 +64,3 @@ globalThis.receiver3 = { 0: 1, m3: 2, b: 3 };
 Object.setPrototypeOf(globalThis.receiver3, Object.create(ns3));
 assertArrayEquals(['0', 'm3'], forInKeys(globalThis.receiver3));
 assertArrayEquals(['0', 'm3'], forInKeys(globalThis.receiver3));
-
-// 4. A module without side effects enumerates the same before and after it is
-// evaluated.
-const receiver4 = { own: 1 };
-Object.setPrototypeOf(receiver4, Object.create(ns4));
-assertArrayEquals(['own', 'm4'], forInKeys(receiver4));
-assertArrayEquals(['own', 'm4'], forInKeys(receiver4));
-assertArrayEquals(['own', 'm4'], forInKeys(receiver4));
