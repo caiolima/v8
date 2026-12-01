@@ -89,7 +89,7 @@ namespace {
 // Calls the function passed as data and reports no keys.
 void NamedEnumeratorCallingData(const PropertyCallbackInfo<Array>& info) {
   v8::Isolate* isolate = info.GetIsolate();
-  Local<Function> callback = info.Data().As<Function>();
+  Local<Function> callback = info.Data().As<Value>().As<Function>();
   callback
       ->Call(isolate->GetCurrentContext(), v8::Undefined(isolate), 0, nullptr)
       .ToLocalChecked();
