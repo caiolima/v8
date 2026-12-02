@@ -1811,11 +1811,8 @@ void SourceTextModule::InnerGetStalledTopLevelAwaitModule(
     Tagged<ModuleRequest> request = Cast<ModuleRequest>(requests->get(i));
     switch (request->phase()) {
       case ModuleImportPhase::kSource:
-        // Source phase imports are never evaluated.
         continue;
       case ModuleImportPhase::kDefer:
-        // The asynchronous dependencies of a deferred import are evaluated
-        // eagerly, so they can be stalled as well.
       case ModuleImportPhase::kEvaluation:
         break;
     }
