@@ -5,7 +5,9 @@
 #include "include/v8-data.h"
 #include "include/v8-external.h"
 #include "include/v8-function.h"
+#include "src/api/api-inl.h"
 #include "src/flags/flags.h"
+#include "src/objects/module.h"
 #include "test/common/flag-utils.h"
 #include "test/unittests/test-utils.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -1219,6 +1221,62 @@ TEST_F(ModuleTest, IsGraphAsyncTopLevelAwait) {
   cycle_self_module_global.Reset();
   cycle_one_module_global.Reset();
   cycle_two_module_global.Reset();
+}
+
+static std::vector<v8::Global<Module>> deep_chain_modules;
+MaybeLocal<Module> ResolveCallbackForDeepChain(
+    Local<Context> context, Local<String> specifier,
+    Local<FixedArray> import_attributes, Local<Module> referrer) {
+  Isolate* isolate = Isolate::GetCurrent();
+  String::Utf8Value name(isolate, specifier);
+  size_t index;
+  CHECK_EQ(1, sscanf(*name, "./m%zu.js", &index));
+  return deep_chain_modules.at(index).Get(isolate);
+}
+
+TEST_F(ModuleTest, ReadyForSyncExecutionDeepGraphLinkedBottomUp) {
+  // Instantiating each module of a chain after the module it imports keeps
+  // instantiation shallow, as it stops at already linked modules, but the
+  // graph of the last module is as deep as the whole chain.
+  constexpr size_t kChainLength = 100000;
+  HandleScope scope(isolate());
+
+  auto compile_and_instantiate = [&](const char* source_text) {
+    ScriptCompiler::Source source(NewString(source_text),
+                                  ModuleOrigin(NewString("m.js"), isolate()));
+    Local<Module> module =
+        ScriptCompiler::CompileModule(isolate(), &source).ToLocalChecked();
+    CHECK(module->InstantiateModule(context(), ResolveCallbackForDeepChain)
+              .FromJust());
+    return module;
+  };
+  auto ready_for_sync_execution = [&](Local<Module> module) {
+    return v8::Utils::OpenDirectHandle(*module)->ReadyForSyncExecution(
+        i_isolate());
+  };
+
+  deep_chain_modules.reserve(kChainLength + 1);
+  deep_chain_modules.emplace_back(isolate(), compile_and_instantiate(""));
+  for (size_t i = 1; i < kChainLength; ++i) {
+    HandleScope inner_scope(isolate());
+    std::string source_text = "import './m" + std::to_string(i - 1) + ".js';";
+    deep_chain_modules.emplace_back(
+        isolate(), compile_and_instantiate(source_text.c_str()));
+  }
+  Local<Module> last = deep_chain_modules.back().Get(isolate());
+  CHECK(ready_for_sync_execution(last));
+
+  // The whole chain is visited before the module with top-level await.
+  deep_chain_modules.emplace_back(
+      isolate(), compile_and_instantiate("await new Promise(() => {});"));
+  std::string source_text = "import './m" + std::to_string(kChainLength - 1) +
+                            ".js'; import './m" + std::to_string(kChainLength) +
+                            ".js';";
+  Local<Module> top = compile_and_instantiate(source_text.c_str());
+  CHECK(!ready_for_sync_execution(top));
+  CHECK(ready_for_sync_execution(last));
+
+  deep_chain_modules.clear();
 }
 
 bool resolve_source_return_object_invoked = false;

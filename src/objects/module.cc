@@ -446,15 +446,10 @@ MaybeDirectHandle<JSPromise> Module::Evaluate(Isolate* isolate,
 // https://tc39.es/proposal-defer-import-eval/#sec-EvaluateModuleSync
 bool Module::EvaluateModuleSync(Isolate* isolate, Handle<Module> module) {
   // 2. If ReadyForSyncExecution(module) is false, throw a TypeError exception.
-  {
-    Zone zone(isolate->allocator(), ZONE_NAME);
-    UnorderedModuleSet seen_modules(&zone);
-    if (!SourceTextModule::ReadyForSyncExecution(isolate, module,
-                                                 &seen_modules)) {
-      isolate->Throw(*isolate->factory()->NewTypeError(
-          MessageTemplate::kNotReadyForSyncExec));
-      return false;
-    }
+  if (!module->ReadyForSyncExecution(isolate)) {
+    isolate->Throw(*isolate->factory()->NewTypeError(
+        MessageTemplate::kNotReadyForSyncExec));
+    return false;
   }
 
   // A side-effect-free debug-evaluate must not start the evaluation.
@@ -839,6 +834,141 @@ bool Module::IsGraphAsync(Isolate* isolate) const {
   } while (!worklist.empty());
 
   return false;
+}
+
+// https://tc39.es/proposal-defer-import-eval/#sec-ReadyForSyncExecution
+bool Module::ReadyForSyncExecution(Isolate* isolate) const {
+  DisallowGarbageCollection no_gc;
+
+  // What a single module, looked at on its own, means for the result:
+  // either it decides it, or the module is a linked SourceTextModule without
+  // top-level await whose requested modules still have to be checked.
+  enum class Readiness { kReady, kNotReady, kCheckRequestedModules };
+  auto readiness = [](Tagged<Module> module) -> Readiness {
+    const Status status = module->status();
+    Tagged<SourceTextModule> source_text_module;
+    if (!TryCast(module, &source_text_module)) {
+      // A synthetic module has no requested modules.
+      switch (status) {
+        case kLinked:
+        case kEvaluated:
+        case kEvaluatedError:
+          return Readiness::kReady;
+        case kEvaluating:
+          return Readiness::kNotReady;
+        case kUnlinked:
+        case kPreLinking:
+        case kLinking:
+        case kEvaluatingAsync:
+          break;
+      }
+      FatalUnexpectedStatus(status, (uint32_t{1} << kLinked) |
+                                        (uint32_t{1} << kEvaluating) |
+                                        (uint32_t{1} << kEvaluated) |
+                                        (uint32_t{1} << kEvaluatedError));
+    }
+
+    switch (status) {
+      case kLinked:
+        return source_text_module->has_toplevel_await()
+                   ? Readiness::kNotReady
+                   : Readiness::kCheckRequestedModules;
+      case kEvaluating:
+        return Readiness::kNotReady;
+      case kEvaluatingAsync:
+      case kEvaluated: {
+        // IsModuleSCCEvaluated(module) comes first, as the module's own
+        // status does not tell whether its cycle finished, either way:
+        // - With top-level await in a cycle, a module is already kEvaluated
+        //   while its cycle root is still kEvaluatingAsync. Not ready.
+        // - When a top-level await module in a cycle rejects, the rejection
+        //   only reaches its [[AsyncParentModules]], up to the cycle root.
+        //   Another module of the cycle that is still awaiting stays
+        //   kEvaluatingAsync, while its cycle root is kEvaluatedError. Ready:
+        //   evaluating it rethrows the cycle's error, as Evaluate() uses the
+        //   cycle root's capability.
+        const Status cycle_root_status =
+            CheckedCast<SourceTextModule>(source_text_module->cycle_root())
+                ->status();
+        if (cycle_root_status == kEvaluated ||
+            cycle_root_status == kEvaluatedError) {
+          return Readiness::kReady;
+        }
+        DCHECK_IMPLIES(status == kEvaluated,
+                       cycle_root_status == kEvaluatingAsync);
+        return Readiness::kNotReady;
+      }
+      case kEvaluatedError:
+        return Readiness::kReady;
+      case kUnlinked:
+      case kPreLinking:
+      case kLinking:
+        break;
+    }
+    FatalUnexpectedStatus(status, (uint32_t{1} << kLinked) |
+                                      (uint32_t{1} << kEvaluating) |
+                                      (uint32_t{1} << kEvaluatingAsync) |
+                                      (uint32_t{1} << kEvaluated) |
+                                      (uint32_t{1} << kEvaluatedError));
+  };
+
+  // Decide the common cases without allocating.
+  Tagged<Module> root(this);
+  switch (readiness(root)) {
+    case Readiness::kReady:
+      return true;
+    case Readiness::kNotReady:
+      return false;
+    case Readiness::kCheckRequestedModules:
+      break;
+  }
+  Tagged<SourceTextModule> root_source_text_module =
+      Cast<SourceTextModule>(root);
+  if (root_source_text_module->requested_modules()->length().value() == 0) {
+    return true;
+  }
+
+  // The spec defines ReadyForSyncExecution recursively. Walk the graph with
+  // an explicit worklist instead, as its depth is not bounded by anything
+  // that would also bound the native stack: a graph linked bottom-up, one
+  // module at a time, is linked at a constant recursion depth. The result
+  // does not depend on the visiting order.
+  Zone zone(isolate->allocator(), ZONE_NAME);
+  const size_t bucket_count = 2;
+  ZoneUnorderedSet<Tagged<Module>, Module::Hash> visited(&zone, bucket_count);
+  ZoneVector<Tagged<SourceTextModule>> worklist(&zone);
+  visited.insert(root);
+  worklist.push_back(root_source_text_module);
+
+  do {
+    Tagged<SourceTextModule> current = worklist.back();
+    worklist.pop_back();
+    DCHECK_EQ(current->status(), kLinked);
+
+    Tagged<FixedArray> module_requests = current->info()->module_requests();
+    Tagged<FixedArray> requested_modules = current->requested_modules();
+    const uint32_t requested_modules_len = requested_modules->length().value();
+    for (uint32_t i = 0; i < requested_modules_len; ++i) {
+      // A source phase import does not evaluate anything.
+      if (Cast<ModuleRequest>(module_requests->get(i))->phase() ==
+          ModuleImportPhase::kSource) {
+        continue;
+      }
+      Tagged<Module> requested_module = Cast<Module>(requested_modules->get(i));
+      if (!visited.insert(requested_module).second) continue;
+      switch (readiness(requested_module)) {
+        case Readiness::kReady:
+          break;
+        case Readiness::kNotReady:
+          return false;
+        case Readiness::kCheckRequestedModules:
+          worklist.push_back(Cast<SourceTextModule>(requested_module));
+          break;
+      }
+    }
+  } while (!worklist.empty());
+
+  return true;
 }
 
 }  // namespace internal

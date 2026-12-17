@@ -140,6 +140,17 @@ V8_OBJECT class Module : public HeapObject {
   // i.e. has a top-level await.
   V8_WARN_UNUSED_RESULT bool IsGraphAsync(Isolate* isolate) const;
 
+  // Implementation of ReadyForSyncExecution from the import defer proposal:
+  // returns whether this module's graph can be evaluated synchronously now,
+  // i.e. it reaches no module that is evaluating, synchronously or
+  // asynchronously, and no unevaluated module with top-level await. The
+  // module's status must be at least kLinked.
+  //
+  // Does not allocate on the heap, and uses constant native stack whatever
+  // the depth of the graph.
+  V8_EXPORT_PRIVATE V8_WARN_UNUSED_RESULT bool ReadyForSyncExecution(
+      Isolate* isolate) const;
+
   // Returns true if this module and its whole strongly connected component
   // finished evaluating without an error, i.e. the spec's
   // IsModuleSCCEvaluated(module) is true and module.[[CycleRoot]] has no
