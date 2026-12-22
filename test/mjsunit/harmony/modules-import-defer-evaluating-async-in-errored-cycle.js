@@ -35,9 +35,14 @@ export let x = 42;
 await unblock.promise;
 finished.resolve();
 
+// JS_BUNDLE_MODULE:wrapper.mjs
+import './pending.mjs';
+export let y = 17;
+
 // JS_BUNDLE_MODULE:deferred.mjs
 import defer * as ns from './pending.mjs';
-export {ns};
+import defer * as wrapper_ns from './wrapper.mjs';
+export {ns, wrapper_ns};
 
 // JS_BUNDLE_MODULE_ENTRYPOINT
 import {error, unblock, finished} from 'setup.mjs';
@@ -50,12 +55,17 @@ await import('./root.mjs').catch(e => {
 assertTrue(rejected);
 
 // pending.mjs is still awaiting, while its cycle root has failed.
-const {ns} = await import('./deferred.mjs');
+// A wrapper that imports it is checked through the worklist instead.
+const {ns, wrapper_ns} = await import('./deferred.mjs');
 assertThrowsEquals(() => ns.x, error);
 assertThrowsEquals(() => Reflect.ownKeys(ns), error);
+assertThrowsEquals(() => wrapper_ns.y, error);
+assertThrowsEquals(() => Reflect.ownKeys(wrapper_ns), error);
 
 // Once pending.mjs finishes, its cycle has still failed.
 unblock.resolve();
 await finished.promise;
+// Let AsyncModuleExecutionFulfilled transition pending.mjs to kEvaluated.
+await 0;
 assertThrowsEquals(() => ns.x, error);
 assertThrowsEquals(() => Reflect.ownKeys(ns), error);

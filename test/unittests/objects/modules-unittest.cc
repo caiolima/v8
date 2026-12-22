@@ -1223,15 +1223,14 @@ TEST_F(ModuleTest, IsGraphAsyncTopLevelAwait) {
   cycle_two_module_global.Reset();
 }
 
-static std::vector<v8::Global<Module>> deep_chain_modules;
+static v8::Global<Module> deep_chain_prev_module;
 MaybeLocal<Module> ResolveCallbackForDeepChain(
     Local<Context> context, Local<String> specifier,
     Local<FixedArray> import_attributes, Local<Module> referrer) {
   Isolate* isolate = Isolate::GetCurrent();
   String::Utf8Value name(isolate, specifier);
-  size_t index;
-  CHECK_EQ(1, sscanf(*name, "./m%zu.js", &index));
-  return deep_chain_modules.at(index).Get(isolate);
+  CHECK_EQ(0, strcmp(*name, "./prev.js"));
+  return deep_chain_prev_module.Get(isolate);
 }
 
 TEST_F(ModuleTest, ReadyForSyncExecutionDeepGraphLinkedBottomUp) {
@@ -1241,42 +1240,46 @@ TEST_F(ModuleTest, ReadyForSyncExecutionDeepGraphLinkedBottomUp) {
   constexpr size_t kChainLength = 100000;
   HandleScope scope(isolate());
 
-  auto compile_and_instantiate = [&](const char* source_text) {
-    ScriptCompiler::Source source(NewString(source_text),
-                                  ModuleOrigin(NewString("m.js"), isolate()));
+  Local<String> origin_name = NewString("m.js");
+  Local<String> link_source = NewString("import './prev.js';");
+  auto compile_and_instantiate = [&](Local<String> source_text) {
+    ScriptCompiler::Source source(source_text,
+                                  ModuleOrigin(origin_name, isolate()));
     Local<Module> module =
         ScriptCompiler::CompileModule(isolate(), &source).ToLocalChecked();
     CHECK(module->InstantiateModule(context(), ResolveCallbackForDeepChain)
               .FromJust());
     return module;
   };
+  auto build_chain = [&](const char* leaf_source) {
+    deep_chain_prev_module.Reset(
+        isolate(), compile_and_instantiate(NewString(leaf_source)));
+    for (size_t i = 1; i < kChainLength; ++i) {
+      HandleScope inner_scope(isolate());
+      Local<Module> next = compile_and_instantiate(link_source);
+      deep_chain_prev_module.Reset(isolate(), next);
+    }
+    Local<Module> root = deep_chain_prev_module.Get(isolate());
+    deep_chain_prev_module.Reset();
+    return root;
+  };
   auto ready_for_sync_execution = [&](Local<Module> module) {
     return v8::Utils::OpenDirectHandle(*module)->ReadyForSyncExecution(
         i_isolate());
   };
 
-  deep_chain_modules.reserve(kChainLength + 1);
-  deep_chain_modules.emplace_back(isolate(), compile_and_instantiate(""));
-  for (size_t i = 1; i < kChainLength; ++i) {
-    HandleScope inner_scope(isolate());
-    std::string source_text = "import './m" + std::to_string(i - 1) + ".js';";
-    deep_chain_modules.emplace_back(
-        isolate(), compile_and_instantiate(source_text.c_str()));
+  {
+    HandleScope chain_scope(isolate());
+    CHECK(ready_for_sync_execution(build_chain("")));
   }
-  Local<Module> last = deep_chain_modules.back().Get(isolate());
-  CHECK(ready_for_sync_execution(last));
 
-  // The whole chain is visited before the module with top-level await.
-  deep_chain_modules.emplace_back(
-      isolate(), compile_and_instantiate("await new Promise(() => {});"));
-  std::string source_text = "import './m" + std::to_string(kChainLength - 1) +
-                            ".js'; import './m" + std::to_string(kChainLength) +
-                            ".js';";
-  Local<Module> top = compile_and_instantiate(source_text.c_str());
-  CHECK(!ready_for_sync_execution(top));
-  CHECK(ready_for_sync_execution(last));
-
-  deep_chain_modules.clear();
+  // Put the top-level await at the bottom of the chain so the whole chain
+  // must be traversed before returning false, regardless of visiting order.
+  {
+    HandleScope chain_scope(isolate());
+    CHECK(
+        !ready_for_sync_execution(build_chain("await new Promise(() => {});")));
+  }
 }
 
 bool resolve_source_return_object_invoked = false;
